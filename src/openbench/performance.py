@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from openbench.exceptions import ConfigurationError
@@ -67,6 +69,95 @@ class PricingConfig:
         }
 
 
+PRICING_FILE_ENTRY_KEYS = frozenset(
+    {"prompt_cost_per_1k_tokens", "completion_cost_per_1k_tokens", "currency"}
+)
+
+
+def load_pricing_file(path: str | Path, model: str) -> PricingConfig:
+    """Read a JSON pricing file and return the `PricingConfig` of one model (v0.6.0).
+
+    The file is a JSON object keyed by model name; each value is an object with
+    `prompt_cost_per_1k_tokens`, `completion_cost_per_1k_tokens` and an optional `currency`
+    (default `USD`). Every problem raises `ConfigurationError` with a message that names the
+    file, the model and the key, so the CLI can print it and exit 2.
+    """
+    pricing_path = Path(path)
+    try:
+        raw = pricing_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ConfigurationError(f"pricing file not found: {pricing_path}") from None
+    except OSError as exc:
+        raise ConfigurationError(f"cannot read pricing file {pricing_path}: {exc}") from exc
+    except UnicodeDecodeError:
+        raise ConfigurationError(f"pricing file {pricing_path} is not valid UTF-8") from None
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigurationError(
+            f"pricing file {pricing_path} is not valid JSON: {exc.msg} "
+            f"(line {exc.lineno}, column {exc.colno})"
+        ) from None
+
+    if not isinstance(data, dict):
+        raise ConfigurationError(
+            f"pricing file {pricing_path} must be a JSON object keyed by model name"
+        )
+    for name, entry in data.items():
+        if not isinstance(entry, dict):
+            raise ConfigurationError(
+                f"pricing file {pricing_path}: the entry for model {name!r} must be an object "
+                "with the rate fields"
+            )
+
+    if model not in data:
+        known = ", ".join(sorted(str(name) for name in data)) or "none"
+        raise ConfigurationError(
+            f"pricing file {pricing_path} has no entry for model {model!r} (the file has: {known})"
+        )
+
+    entry = data[model]
+    unknown = sorted(set(entry) - PRICING_FILE_ENTRY_KEYS)
+    if unknown:
+        raise ConfigurationError(
+            f"pricing file {pricing_path}: unknown key(s) for model {model!r}: "
+            f"{', '.join(unknown)}; allowed keys are "
+            f"{', '.join(sorted(PRICING_FILE_ENTRY_KEYS))}"
+        )
+
+    rates: dict[str, float] = {}
+    for key in ("prompt_cost_per_1k_tokens", "completion_cost_per_1k_tokens"):
+        if key not in entry:
+            raise ConfigurationError(f"pricing file {pricing_path}: model {model!r} has no {key}")
+        value = entry[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ConfigurationError(
+                f"pricing file {pricing_path}: {key} for model {model!r} must be a number, "
+                f"got {value!r}"
+            )
+        rate = float(value)
+        if not math.isfinite(rate) or rate < 0:
+            raise ConfigurationError(
+                f"pricing file {pricing_path}: {key} for model {model!r} must be a finite "
+                f"number >= 0, got {value!r}"
+            )
+        rates[key] = rate
+
+    currency = entry.get("currency", "USD")
+    if not isinstance(currency, str) or not currency.strip():
+        raise ConfigurationError(
+            f"pricing file {pricing_path}: currency for model {model!r} must be a non-empty "
+            f"string, got {currency!r}"
+        )
+
+    return PricingConfig(
+        prompt_cost_per_1k_tokens=rates["prompt_cost_per_1k_tokens"],
+        completion_cost_per_1k_tokens=rates["completion_cost_per_1k_tokens"],
+        currency=currency.strip(),
+    )
+
+
 @dataclass(frozen=True)
 class RequestTelemetry:
     """Telemetry record for a single prompt execution attempt/item."""
@@ -128,9 +219,7 @@ class PerformanceReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "total_duration_ms": (
-                round(self.total_duration_ms, 3)
-                if self.total_duration_ms is not None
-                else None
+                round(self.total_duration_ms, 3) if self.total_duration_ms is not None else None
             ),
             "total_requests": self.total_requests,
             "completed_requests": self.completed_requests,
@@ -174,9 +263,7 @@ class PerformanceMonitor:
         timeouts = sum(1 for t in telemetry_items if t.timed_out)
         retries = sum(t.retries for t in telemetry_items)
 
-        latencies = sorted(
-            t.latency_ms for t in telemetry_items if t.latency_ms is not None
-        )
+        latencies = sorted(t.latency_ms for t in telemetry_items if t.latency_ms is not None)
         if latencies:
             latency_summary: dict[str, Any] = {
                 "available": True,
@@ -215,15 +302,23 @@ class PerformanceMonitor:
             throughput = completed / (total_duration_ms / 1000.0)
 
         provider_reported_items = [
-            t for t in telemetry_items if t.token_source == "provider_reported" and t.total_tokens is not None
+            t
+            for t in telemetry_items
+            if t.token_source == "provider_reported" and t.total_tokens is not None
         ]
         estimated_items = [
-            t for t in telemetry_items if t.token_source == "locally_estimated" and t.total_tokens is not None
+            t
+            for t in telemetry_items
+            if t.token_source == "locally_estimated" and t.total_tokens is not None
         ]
         unavailable_count = total_requests - len(provider_reported_items) - len(estimated_items)
 
-        total_prompt_tok = sum((t.prompt_tokens or 0) for t in provider_reported_items + estimated_items)
-        total_comp_tok = sum((t.completion_tokens or 0) for t in provider_reported_items + estimated_items)
+        total_prompt_tok = sum(
+            (t.prompt_tokens or 0) for t in provider_reported_items + estimated_items
+        )
+        total_comp_tok = sum(
+            (t.completion_tokens or 0) for t in provider_reported_items + estimated_items
+        )
         total_tok = sum((t.total_tokens or 0) for t in provider_reported_items + estimated_items)
 
         if provider_reported_items and not estimated_items:

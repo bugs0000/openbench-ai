@@ -46,7 +46,12 @@ from openbench.experiments import ExperimentManager
 from openbench.history import ResultHistoryStore
 from openbench.judge import CRITERIA_PRESETS
 from openbench.metrics import create_metric
-from openbench.performance import PricingConfig, estimate_local_tokens, format_cost_amount
+from openbench.performance import (
+    PricingConfig,
+    estimate_local_tokens,
+    format_cost_amount,
+    load_pricing_file,
+)
 from openbench.reporting import ReportGenerator, escape_markdown_cell
 from openbench.security import sanitize_error_message
 
@@ -487,6 +492,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="v0.6.0: currency code for CLI token pricing (default: USD); requires both cost flags.",
+    )
+    run_parser.add_argument(
+        "--pricing-file",
+        type=str,
+        default=None,
+        help="v0.6.0: read token prices for the model from a JSON file keyed by model name; the "
+        "two cost flags override it, and it overrides performance.pricing.",
     )
     run_parser.add_argument(
         "--output",
@@ -1761,6 +1773,17 @@ def _handle_run(args: argparse.Namespace) -> int:
         or prov_cfg.get("revision")
         or "1.0"
     )
+
+    # v0.6.0: prices from a JSON file, used only when the two cost flags are absent.
+    pricing_file = getattr(args, "pricing_file", None)
+    file_pricing: PricingConfig | None = None
+    if pricing_file is not None and cli_pricing is None:
+        try:
+            file_pricing = load_pricing_file(pricing_file, str(model_name))
+        except ConfigurationError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+
     gen_cfg = profile.generation_config if profile else GenerationConfig()
     if temperature is not None:
         gen_cfg = replace(gen_cfg, temperature=temperature)
@@ -1791,7 +1814,11 @@ def _handle_run(args: argparse.Namespace) -> int:
         use_cache=use_cache,
         estimate_missing_tokens=base_exec.estimate_missing_tokens,
         privacy_mode=base_exec.privacy_mode,
-        pricing=cli_pricing if cli_pricing is not None else base_exec.pricing,
+        pricing=(
+            cli_pricing
+            if cli_pricing is not None
+            else (file_pricing if file_pricing is not None else base_exec.pricing)
+        ),
         max_requests_per_minute=(
             args.max_requests_per_minute
             if getattr(args, "max_requests_per_minute", None) is not None

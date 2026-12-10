@@ -44,6 +44,28 @@ openbench run --dataset datasets/reasoning/sample.jsonl --provider mock --model 
 
 Both `--prompt-cost-per-1k` and `--completion-cost-per-1k` must be provided together (and must be non-negative); `--currency` defaults to `USD` and cannot be passed without the two cost flags.
 
+### Prices for several models in one file
+
+If you compare models, write the prices once in a JSON file keyed by model name and pass it with `--pricing-file`. The numbers below are made up: OpenBench AI ships no prices.
+
+```json
+{
+  "llama3.2": {"prompt_cost_per_1k_tokens": 0.0, "completion_cost_per_1k_tokens": 0.0},
+  "my-model": {"prompt_cost_per_1k_tokens": 0.5, "completion_cost_per_1k_tokens": 1.5, "currency": "EUR"}
+}
+```
+
+```bash
+openbench run --dataset datasets/reasoning/sample.jsonl --provider mock --model my-model \
+  --pricing-file prices.json
+```
+
+- The run uses the entry whose key matches `--model` exactly. `currency` is optional and defaults to `USD`.
+- The two cost flags win over the file, and the file wins over `performance.pricing` in a profile. When both cost flags are given, the file is not read at all.
+- The file affects `--dry-run` too, so the cost ceiling uses the file's prices.
+- The run stops with exit code 2, before any request, when the file is missing, is not valid JSON, is not an object of objects, has no entry for the run's model (the message lists the keys the file does have), has a rate that is missing, not a number, negative, NaN or infinite, has an unknown key inside an entry (so a typo such as `currncy` fails instead of being ignored), or has an empty `currency`.
+- JSON only, so the core install keeps no new dependency.
+
 ---
 
 ## 4. Before and After a Run
