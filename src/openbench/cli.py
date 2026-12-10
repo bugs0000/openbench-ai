@@ -447,6 +447,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="v0.6.0: system prompt for openai_compatible; overrides provider.system_prompt.",
     )
     run_parser.add_argument(
+        "--system-prompt-file",
+        type=str,
+        default=None,
+        help="v0.6.0: read the system prompt from a UTF-8 file for openai_compatible; "
+        "cannot be combined with --system-prompt.",
+    )
+    run_parser.add_argument(
         "--timeout",
         type=float,
         default=None,
@@ -1750,6 +1757,13 @@ def _handle_run(args: argparse.Namespace) -> int:
         return 2
 
     system_prompt = getattr(args, "system_prompt", None)
+    system_prompt_file = getattr(args, "system_prompt_file", None)
+    if system_prompt is not None and system_prompt_file is not None:
+        print(
+            "Error: --system-prompt and --system-prompt-file cannot be used together.",
+            file=sys.stderr,
+        )
+        return 2
     if system_prompt is not None:
         if str(provider_name).strip().lower() not in _OPENAI_COMPATIBLE_NAMES:
             print(
@@ -1758,6 +1772,44 @@ def _handle_run(args: argparse.Namespace) -> int:
             )
             return 2
         prov_cfg["system_prompt"] = system_prompt
+    if system_prompt_file is not None:
+        if str(provider_name).strip().lower() not in _OPENAI_COMPATIBLE_NAMES:
+            print(
+                "Error: --system-prompt-file is only supported for the openai_compatible provider.",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            prompt_text = Path(system_prompt_file).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            print(
+                f"Error: system prompt file not found: {system_prompt_file}",
+                file=sys.stderr,
+            )
+            return 2
+        except UnicodeDecodeError:
+            print(
+                f"Error: system prompt file is not valid UTF-8: {system_prompt_file}",
+                file=sys.stderr,
+            )
+            return 2
+        except OSError as exc:
+            print(
+                f"Error: cannot read system prompt file {system_prompt_file}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        if prompt_text.endswith("\r\n"):
+            prompt_text = prompt_text[:-2]
+        elif prompt_text.endswith("\n"):
+            prompt_text = prompt_text[:-1]
+        if not prompt_text.strip():
+            print(
+                f"Error: system prompt file is empty: {system_prompt_file}",
+                file=sys.stderr,
+            )
+            return 2
+        prov_cfg["system_prompt"] = prompt_text
 
     model_name = args.model or prov_cfg.get("model")
     if not model_name:

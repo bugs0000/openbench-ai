@@ -135,3 +135,200 @@ def test_system_prompt_refused_for_mock_provider(
     assert exit_code == 2
     assert "openai_compatible" in capsys.readouterr().err
     assert not experiments_dir.exists()
+
+
+def _prompt_file(tmp_path: Path, text: str, name: str = "prompt.txt") -> Path:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_system_prompt_file_matches_inline_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payloads = _stub_urlopen(monkeypatch)
+    ds = _one_item_dataset(tmp_path)
+    prompt_path = _prompt_file(tmp_path, "Answer briefly.\n")
+    experiments_dir = tmp_path / "experiments"
+
+    exit_code = main(
+        [
+            "run",
+            "--dataset", str(ds),
+            "--provider", "openai_compatible",
+            "--model", "m1",
+            "--system-prompt-file", str(prompt_path),
+            "--experiments-dir", str(experiments_dir),
+            "--no-cache",
+        ]
+    )
+
+    assert exit_code == 0
+    assert payloads[0]["messages"] == [
+        {"role": "system", "content": "Answer briefly."},
+        {"role": "user", "content": "What is 2+2?"},
+    ]
+    runs = ExperimentManager(experiments_root=str(experiments_dir)).list_runs()
+    assert len(runs) == 1
+    assert runs[0].generation_configuration["system_prompt"] == "Answer briefly."
+
+
+def test_system_prompt_file_keeps_inner_newlines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payloads = _stub_urlopen(monkeypatch)
+    ds = _one_item_dataset(tmp_path)
+    text = "Answer briefly.\nKeep the list to three items.\n\nNo preamble.\n"
+    prompt_path = _prompt_file(tmp_path, text)
+    experiments_dir = tmp_path / "experiments"
+
+    exit_code = main(
+        [
+            "run",
+            "--dataset", str(ds),
+            "--provider", "openai_compatible",
+            "--model", "m1",
+            "--system-prompt-file", str(prompt_path),
+            "--experiments-dir", str(experiments_dir),
+            "--no-cache",
+        ]
+    )
+
+    assert exit_code == 0
+    expected = "Answer briefly.\nKeep the list to three items.\n\nNo preamble."
+    system_message = payloads[0]["messages"][0]
+    assert system_message == {"role": "system", "content": expected}
+    assert system_message["content"].split("\n") == [
+        "Answer briefly.",
+        "Keep the list to three items.",
+        "",
+        "No preamble.",
+    ]
+    runs = ExperimentManager(experiments_root=str(experiments_dir)).list_runs()
+    assert len(runs) == 1
+    assert runs[0].generation_configuration["system_prompt"] == expected
+
+
+def test_system_prompt_file_and_inline_together_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payloads = _stub_urlopen(monkeypatch)
+    prompt_path = _prompt_file(tmp_path, "From file.\n")
+    experiments_dir = tmp_path / "experiments"
+
+    exit_code = main(
+        [
+            "run",
+            "--dataset", str(SAMPLE),
+            "--provider", "openai_compatible",
+            "--model", "m1",
+            "--system-prompt", "From CLI.",
+            "--system-prompt-file", str(prompt_path),
+            "--experiments-dir", str(experiments_dir),
+        ]
+    )
+
+    assert exit_code == 2
+    assert "cannot be used together" in capsys.readouterr().err
+    assert payloads == []
+    assert not experiments_dir.exists()
+
+
+def test_system_prompt_file_missing_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payloads = _stub_urlopen(monkeypatch)
+    experiments_dir = tmp_path / "experiments"
+
+    exit_code = main(
+        [
+            "run",
+            "--dataset", str(SAMPLE),
+            "--provider", "openai_compatible",
+            "--model", "m1",
+            "--system-prompt-file", str(tmp_path / "nope.txt"),
+            "--experiments-dir", str(experiments_dir),
+        ]
+    )
+
+    assert exit_code == 2
+    assert "not found" in capsys.readouterr().err
+    assert payloads == []
+    assert not experiments_dir.exists()
+
+
+@pytest.mark.parametrize("content", ["", "\n", "   \n"])
+def test_system_prompt_file_empty_is_refused(
+    content: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    payloads = _stub_urlopen(monkeypatch)
+    prompt_path = _prompt_file(tmp_path, content)
+    experiments_dir = tmp_path / "experiments"
+
+    exit_code = main(
+        [
+            "run",
+            "--dataset", str(SAMPLE),
+            "--provider", "openai_compatible",
+            "--model", "m1",
+            "--system-prompt-file", str(prompt_path),
+            "--experiments-dir", str(experiments_dir),
+        ]
+    )
+
+    assert exit_code == 2
+    assert "empty" in capsys.readouterr().err
+    assert payloads == []
+    assert not experiments_dir.exists()
+
+
+def test_system_prompt_file_must_be_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payloads = _stub_urlopen(monkeypatch)
+    prompt_path = tmp_path / "latin1.txt"
+    prompt_path.write_bytes("Réponds brièvement.".encode("latin-1"))
+    experiments_dir = tmp_path / "experiments"
+
+    exit_code = main(
+        [
+            "run",
+            "--dataset", str(SAMPLE),
+            "--provider", "openai_compatible",
+            "--model", "m1",
+            "--system-prompt-file", str(prompt_path),
+            "--experiments-dir", str(experiments_dir),
+        ]
+    )
+
+    assert exit_code == 2
+    assert "UTF-8" in capsys.readouterr().err
+    assert payloads == []
+    assert not experiments_dir.exists()
+
+
+def test_system_prompt_file_refused_for_mock_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payloads = _stub_urlopen(monkeypatch)
+    prompt_path = _prompt_file(tmp_path, "Answer briefly.\n")
+    experiments_dir = tmp_path / "experiments"
+
+    exit_code = main(
+        [
+            "run",
+            "--dataset", str(SAMPLE),
+            "--provider", "mock",
+            "--model", "m",
+            "--system-prompt-file", str(prompt_path),
+            "--experiments-dir", str(experiments_dir),
+        ]
+    )
+
+    assert exit_code == 2
+    assert "openai_compatible" in capsys.readouterr().err
+    assert payloads == []
+    assert not experiments_dir.exists()
