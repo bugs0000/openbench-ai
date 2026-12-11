@@ -7,18 +7,25 @@ or ask in [Discussions](https://github.com/lakshaychhaba0001-sys/openbench-ai/di
 ## `openbench doctor` reports a missing item
 
 `openbench doctor` checks the local environment without network access: the Python version
-against the 3.10 minimum, the optional extras that change what OpenBench can do, and whether
-the API key variable named by `--api-key-env` (default `OPENAI_API_KEY`) is set. It prints only
+against the 3.10 minimum, the optional extras that change what OpenBench can do,
+whether the API key variable named by `--api-key-env` (default `OPENAI_API_KEY`)
+is set, and whether the experiments directory specified by `--experiments-dir`
+is writable or can be created. It prints only
 "set" or "not set" for the key, never its value.
 
 ```text
 OpenBench doctor — offline environment checks (no network calls)
 
-[ok] Python 3.11.9: supported (requires >= 3.10)
-[info] Optional extra 'config': missing yaml (YAML profiles)
-       fix: python -m pip install "openbench-ai[config]"
+[ok] Python 3.13.3: supported (requires >= 3.10)
+[ok] Optional extra 'config': installed (YAML profiles)
 [ok] Optional extra 'metrics': installed (JSON Schema checks in dataset audits)
-[ok] API key variable OPENAI_API_KEY: set
+[info] Optional extra 'huggingface': missing transformers, torch (the Hugging Face adapter)
+       fix: python -m pip install "openbench-ai[huggingface]"
+[info] Optional extra 'semantic': missing sentence_transformers (semantic near-duplicate checks)
+       fix: python -m pip install "openbench-ai[semantic]"
+[info] API key variable OPENAI_API_KEY: not set (only needed for hosted providers)
+       fix: export OPENAI_API_KEY=... for a hosted provider, or pass --api-key-env NAME to check another variable.
+[ok] Experiments directory experiments can be created.
 
 Provider connectivity is not checked offline. To test one, run:
   openbench providers check PROVIDER --model MODEL
@@ -33,6 +40,33 @@ fails the check. The command exits 1 when the Python version is too old or a key
 `--format json` (for example `openbench doctor --format json`) for machine-readable output in
 scripts and CI. For a real connectivity test, run `openbench providers check ollama --model llama3.2`
 (or your provider and model); that online step is never run by `doctor`.
+
+## Doctor reports that the experiments directory is not writable
+
+`openbench doctor` checks whether the experiments directory specified by
+`--experiments-dir` is writable.
+
+If the directory already exists, doctor checks whether it is a directory
+and whether the current process can write to it.
+
+If the directory does not exist, doctor checks whether its nearest existing
+parent directory is writable so that the experiments directory can be created.
+
+Example:
+
+```text
+[fail] Experiments directory experiments is not writable.
+       fix: Choose another folder with --experiments-dir.
+```
+
+**Fix:** Choose another writable directory using `--experiments-dir`:
+
+```bash
+openbench doctor --experiments-dir ./my-experiments
+```
+
+On systems with directory permission controls, ensure the current user has
+write permission to the directory or its parent.
 
 ## Ollama is not running
 
